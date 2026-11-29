@@ -6,6 +6,7 @@ a fair test. Every scored run is added to ml/VALIDATION_LOG.md, so it stays visi
 how often a labelled set was looked at.
 
     python evaluate.py --model runs/b0/model.pt --images "/path/to/photos" --out predictions.csv
+    python evaluate.py --model runs/final --images ...   # a folder: averages every model_*.pt in it
     python evaluate.py ... --labels labels.txt    # "327.jpg 585" per line, or CSV filename,water_g
 """
 import argparse, csv, datetime, glob, os
@@ -13,29 +14,23 @@ import argparse, csv, datetime, glob, os
 import numpy as np
 import torch
 from PIL import Image, ImageOps
-from torchvision import transforms
 
-from train import build, pad_square
+from train import eval_transform, load_model, pad_square
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--model", required=True)
+    ap.add_argument("--model", required=True, help="a model.pt, or a folder of model_*.pt (averaged)")
     ap.add_argument("--images", required=True)
     ap.add_argument("--out", default="predictions.csv")
     ap.add_argument("--labels", help="optional CSV with columns filename,water_g")
     a = ap.parse_args()
-    ck = torch.load(a.model, map_location="cpu", weights_only=True)
-    model, _ = build(ck["arch"], pretrained=False)
-    model.load_state_dict(ck["state"])
-    model.eval()
-    tf = transforms.Compose(
-        [
-            transforms.Resize(ck["size"]),
-            transforms.ToTensor(),
-            transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
-        ]
-    )
+    paths_m = sorted(glob.glob(os.path.join(a.model, "model*.pt"))) if os.path.isdir(a.model) else [a.model]
+    if not paths_m:
+        raise SystemExit(f"No model*.pt in {a.model}")
+    loaded = [load_model(p) for p in paths_m]
+    models_ = [m for m, _ in loaded]
+    print(f"Averaging {len(models_)} model(s): {', '.join(os.path.basename(p) for p in paths_m)}")
     paths = sorted(
         p for p in glob.glob(os.path.join(a.images, "**", "*"), recursive=True)
         if p.lower().endswith((".jpg", ".jpeg", ".png"))
@@ -45,8 +40,11 @@ def main():
         for p in paths:
             im = ImageOps.exif_transpose(Image.open(p)).convert("RGB")
             im.thumbnail((1024, 1024))
-            x = tf(pad_square(im))[None]
-            g = float(((model(x) + model(torch.flip(x, dims=[3]))) / 2).item() * ck["scale"])
+            g = 0.0
+            for m, size in loaded:
+                x = eval_transform(size)(pad_square(im))[None]
+                g += float(((m.grams(m(x)) + m.grams(m(torch.flip(x, dims=[3])))) / 2).item())
+            g /= len(loaded)
             rows.append((os.path.basename(p), round(max(g, 0.0), 1)))
     with open(a.out, "w", newline="") as f:
         w = csv.writer(f)

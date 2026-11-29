@@ -40,6 +40,18 @@ from google.colab import drive; drive.mount('/content/drive')
 ```
 4. Leave out a fill with a wrong label: `--exclude-fill B02_I01_S01_d10b6bb3_F01`.
 
+## Long run: search for the best settings, honestly
+```
+source ~/bottle_venv/bin/activate
+cd ~/bottlecapture/ml
+setsid nohup python -u sweep.py --data ~/bottle_data --runs ~/bottle_runs/long > ~/bottle_runs/long/sweep.log 2>&1 &
+```
+- `lockbox_fills.json`: about 20% of each bottle's fills, chosen once before any experiment. No choice ever looks at them.
+- Settings (output head, augmentation, network, resolution, learning rate) are compared by grouped 5-fold CV on the other fills only. Differences under 3 g count as a tie and the cheaper setting is kept.
+- The winner trains 3 models on the non-lockbox fills; the lockbox is scored once (`LOCKBOX_LOG.md`). That is the honest number.
+- Then 3 models train on all fills: `~/bottle_runs/long/final`. Use the folder with `evaluate.py --model ~/bottle_runs/long/final`; it averages them.
+- Shared GPU: each step waits for 3 GB free and caps itself at 2.7 GB. Restarting the command skips finished steps.
+
 ## Reading the numbers
 - **MAE per photo**: average error in grams. Compare it with the line "always guessing the average would score …". A model is only useful when it clearly beats that.
 - **MAE of fill average**: error after averaging the photos of one fill.
