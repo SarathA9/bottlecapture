@@ -36,8 +36,8 @@ EDGE_S = 0.7  # seconds skipped at the start and the end
 SAMPLE_HZ = 6  # frames looked at per second
 BLUR_RATIO = 0.35  # a winner below this share of the median sharpness is dropped
 SAME_DIFF = 4.0  # mean grey difference (0-255) below which two frames count as the same
-CUT_MIN = 25.0  # a jump between paused stops changes the picture at least this much
-CUT_RATIO = 4.0  # ... and at least this many times the normal frame-to-frame change
+CUT_MIN = 20.0  # a jump between paused stops changes the picture at least this much
+PEAK_MIN = 6.0  # ... and is this much bigger than the change just before and after it
 
 
 def thumb(frame, width=320):
@@ -85,18 +85,24 @@ def reopen(path, tmp):
     return cap
 
 
-def split_segments(samples, n_stops):
-    """Paused videos jump from one stop to the next. Cut at the n_stops-1 biggest
-    jumps, if they are clearly bigger than normal phone movement."""
+def split_segments(samples, n_stops, fps=30.0):
+    """Paused videos jump from one stop to the next in a single frame. Moving the
+    phone also changes the picture, but gradually over several frames. So a cut
+    is a big jump whose neighbours are small; take the n_stops-1 clearest ones."""
     if n_stops <= 1 or len(samples) < 2 * n_stops:
         return [samples], False
-    jumps = [float(np.mean(cv2.absdiff(samples[i][2], samples[i - 1][2]))) for i in range(1, len(samples))]
-    order = sorted(range(len(jumps)), key=lambda i: -jumps[i])[: n_stops - 1]
-    typical = float(np.median(jumps)) + 1e-6
-    if min(jumps[i] for i in order) < max(CUT_MIN, CUT_RATIO * typical):
+    j = [0.0] + [float(np.mean(cv2.absdiff(samples[i][2], samples[i - 1][2]))) for i in range(1, len(samples))]
+    peak = [j[i] - max(j[i - 1] if i > 1 else 0.0, j[i + 1] if i + 1 < len(j) else 0.0) for i in range(len(j))]
+    gap = 2.0 * fps  # stops are at least 2 s apart
+    cuts = []
+    for i in sorted(range(1, len(j)), key=lambda i: -peak[i]):
+        if len(cuts) == n_stops - 1:
+            break
+        if all(abs(samples[i][0] - samples[c][0]) >= gap for c in cuts):
+            cuts.append(i)
+    if len(cuts) < n_stops - 1 or min(j[c] for c in cuts) < CUT_MIN or min(peak[c] for c in cuts) < PEAK_MIN:
         return [samples], False
-    cuts = sorted(i + 1 for i in order)
-    bounds = [0, *cuts, len(samples)]
+    bounds = [0, *sorted(cuts), len(samples)]
     return [samples[bounds[k] : bounds[k + 1]] for k in range(n_stops)], True
 
 
@@ -141,7 +147,7 @@ def pick_frames(path, n_frames, n_stops=1, per_stop=3):
         if tmp:
             shutil.rmtree(tmp, ignore_errors=True)
         return None, "no readable frames"
-    segments, split_ok = split_segments(samples, n_stops)
+    segments, split_ok = split_segments(samples, n_stops, fps)
     chosen = {}  # frame index -> (sharpness, stop number or None)
     if split_ok:
         for k, seg in enumerate(segments):
