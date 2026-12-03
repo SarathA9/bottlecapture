@@ -10,6 +10,10 @@ import {
   csv,
   labelFor,
   suggestTarget,
+  weakZone,
+  zoneCounts,
+  deviceOf,
+  deviceFromUA,
   coverage,
   planFor,
   PROTOCOL,
@@ -77,15 +81,20 @@ assert.match(photoPath(v2, 12, 7), /\/F12\/B04_I01_S01_abcdefgh_F12_P08\.jpg$/);
 const fills = [0.05, 0.15, 0.25, 0.35, 0.45, 0.55, 0.65, 0.85, 0.95].map(
   (x) => ({ mass: x * 750 }),
 );
+// The empty 70–80% stretch is the biggest gap in the middle; the weak zones near
+// empty and full count double, so a suggestion lands in one of those places.
 for (let i = 0; i < 50; i++) {
   const t = suggestTarget(750, fills);
-  assert.ok(t >= 525 && t <= 600, "target in the empty 70–80% bin: " + t);
+  assert.ok(
+    (t >= 525 && t <= 600) || weakZone(t, 750),
+    "target in the 70–80% gap or a weak zone: " + t,
+  );
 }
 assert.deepEqual(coverage(fills, 750), [1, 1, 1, 1, 1, 1, 1, 0, 1, 1]);
 assert.equal(coverage([{ mass: 800 }], 750)[9], 1); // over-full counts as full
 for (let i = 0; i < 200; i++) {
   const t = suggestTarget(750, []);
-  assert.ok(t >= 0 && t <= 750 && t % 5 === 0);
+  assert.ok(t >= 0 && t <= 750 && Number.isInteger(t));
 }
 // Your B02 fills: aim at the gaps, never repeat an amount.
 {
@@ -100,7 +109,10 @@ for (let i = 0; i < 200; i++) {
       b02.every((f) => Math.abs(f.mass - t) >= 10),
       "no repeat of an existing fill: " + t,
     );
-    assert.ok(t > 350 && t < 435, "aims at the biggest gap 350–435 g: " + t);
+    assert.ok(
+      (t > 350 && t < 435) || weakZone(t, 500),
+      "aims at the biggest gap 350–435 g or a weak zone: " + t,
+    );
   }
   assert.ok(seen.size > 3, "still random inside the gap");
   // Amounts used in another split are avoided too, while others are free.
@@ -108,11 +120,56 @@ for (let i = 0; i < 200; i++) {
     const t = suggestTarget(500, [], Math.random, [{ mass: 250 }]);
     assert.ok(Math.abs(t - 250) >= 10);
   }
+  // Weak zones: once the middle is as dense as the ends, the ends are preferred.
+  const even = Array.from({ length: 21 }, (_, i) => ({ mass: i * 25 })); // 0..500 every 25 g
+  let weak = 0;
+  for (let i = 0; i < 300; i++)
+    if (weakZone(suggestTarget(500, even), 500)) weak++;
+  assert.ok(
+    weak / 300 > 0.9,
+    "evenly covered bottle: suggestions go to the weak zones",
+  );
+  // Once the weak zones are twice as dense, the middle gets suggestions again.
+  const dense2 = [
+    ...Array.from({ length: 9 }, (_, i) => ({ mass: i * 12.5 })), // 0..100, every 12.5 g
+    ...Array.from({ length: 13 }, (_, i) => ({ mass: 100 + i * 25 })), // middle, every 25 g
+    ...Array.from({ length: 7 }, (_, i) => ({ mass: 425 + i * 12.5 })), // 425..500
+  ];
+  let mid = 0;
+  for (let i = 0; i < 300; i++)
+    if (!weakZone(suggestTarget(500, dense2), 500)) mid++;
+  assert.ok(mid > 0, "middle is suggested again when the ends are dense");
+  assert.deepEqual(
+    zoneCounts([{ mass: 20 }, { mass: 99 }, { mass: 300 }, { mass: 480 }], 500),
+    {
+      empty: 2,
+      full: 1,
+    },
+  );
+  assert.equal(weakZone(150, 1000), "empty"); // 15% of a 1 L bottle
+  assert.equal(weakZone(860, 1000), "full");
+  assert.equal(weakZone(500, 1000), null);
   // A crowded bottle still gets a suggestion.
   const dense = Array.from({ length: 101 }, (_, i) => ({ mass: i * 5 }));
   assert.ok(Number.isFinite(suggestTarget(500, dense)));
 }
 assert.notEqual(planFor(1, 0).text, planFor(2, 0).text); // each fill starts differently
+// Which phone took a photo: recorded for new photos, from pixel size for old ones.
+assert.equal(
+  deviceOf({ device: "Android", width: 3024, height: 4032 }),
+  "Android",
+);
+assert.equal(deviceOf({ width: 3024, height: 4032 }), "iPhone");
+assert.equal(deviceOf({ width: 4096, height: 3072 }), "Android");
+assert.equal(deviceOf({ width: 1000, height: 800 }), "other");
+assert.equal(
+  deviceFromUA("Mozilla/5.0 (Linux; Android 14; CPH2581)"),
+  "Android",
+);
+assert.equal(
+  deviceFromUA("Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X)"),
+  "iPhone",
+);
 const p2 = {
   ...p,
   level: 3,

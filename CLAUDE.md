@@ -11,7 +11,7 @@ Read this first. It hands over the state of the project from an earlier Claude.a
 ## This repo
 - `dist/`: the BottleCapture web app (plain ES modules, no build step). Deployed to GitHub Pages by `.github/workflows/pages.yml`, which runs `npm test` and stamps module URLs with the commit ID.
   - Photos and labels are stored per device in IndexedDB and synced to Google Drive (full `drive` scope, shared dataset folder, delete markers via `appProperties.bottlecaptureDeleted`).
-  - Protocol 2 (current): free random fills per session (`F01`, `F02`…), about 10 tagged photos per fill (4 for validation/holdout) (spot, label side, camera height, distance, water-surface visibility). New-fill suggestions aim at the biggest gaps and avoid amounts within 10 g of existing fills.
+  - Protocol 2 (current): free random fills per session (`F01`, `F02`…), about 10 tagged photos per fill (4 for validation/holdout) (spot, label side, camera height, distance, water-surface visibility). New-fill suggestions aim at the biggest gaps, in whole grams; gaps in the weak zones (nearly empty: up to max(100 g, 15 %); nearly full: from 85 %) count double; amounts within 10 g of existing fills are avoided. B03 (PET) is marked as the priority bottle. Each new photo records its phone (`device`: iPhone/Android); older photos are classified by pixel size.
   - Each photo has a JSON sidecar with `water_mass_g`, `fill_id`, `session_id`, `bottle_id`, `split`, tags. Filenames like `B02_I01_S01_d10b6bb3_F02_P01.jpg`.
   - Tests: `npm test` (Node, fake IndexedDB, mocked Drive). Keep them passing.
 - `ml/`: the model.

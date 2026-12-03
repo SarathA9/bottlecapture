@@ -297,29 +297,69 @@ export function coverage(fills, reference) {
 // fills: fills of this bottle in this split (decides where the gaps are).
 // avoid: all fills of this bottle in any split (amounts not to repeat).
 export const NEAR_G = 10;
+// Weak spots, measured on 26 Nov: nearly empty and nearly full bottles have the
+// largest errors. Gaps there count double, so new fills land there about twice as
+// densely as in the middle, until those zones are as well covered.
+export const FOCUS_WEIGHT = 2;
+export const weakZone = (g, reference) =>
+  g <= Math.max(100, 0.15 * reference)
+    ? "empty"
+    : g >= 0.85 * reference
+      ? "full"
+      : null;
+// Fills wanted per bottle in each weak zone (training split), and the bottle the
+// model finds hardest (PET).
+export const zoneGoal = { empty: 10, full: 8 };
+export const PRIORITY_BOTTLES = ["B03"];
+export function zoneCounts(fills, reference) {
+  const c = { empty: 0, full: 0 };
+  for (const f of fills) {
+    const z = weakZone(f.mass, reference);
+    if (z) c[z]++;
+  }
+  return c;
+}
 export function suggestTarget(
   reference,
   fills,
   rand = Math.random,
   avoid = [],
 ) {
-  const top = Math.max(5, Math.round(reference / 5) * 5),
+  // Whole grams: varied, natural amounts instead of round 5 g steps.
+  const top = Math.max(5, Math.round(reference)),
     have = fills.map((f) => f.mass).filter(Number.isFinite),
     taken = [...have, ...avoid.map((f) => f.mass).filter(Number.isFinite)],
     candidates = [];
-  for (let g = 0; g <= top; g += 5) candidates.push(g);
+  for (let g = 0; g <= top; g++) candidates.push(g);
   const gapTo = (g) =>
       have.length ? Math.min(...have.map((m) => Math.abs(g - m))) : Infinity,
+    score = (g) => gapTo(g) * (weakZone(g, reference) ? FOCUS_WEIGHT : 1),
     free = candidates.filter((g) =>
       taken.every((m) => Math.abs(g - m) >= NEAR_G),
     ),
     pool = free.length ? free : candidates,
-    best = Math.max(...pool.map(gapTo)),
-    // Everything at least 75% as far from existing fills as the best spot.
+    best = Math.max(...pool.map(score)),
+    // Everything at least 75% as good as the best spot.
     good =
-      best === Infinity ? pool : pool.filter((g) => gapTo(g) >= best * 0.75);
+      best === Infinity ? pool : pool.filter((g) => score(g) >= best * 0.75);
   return good[Math.floor(rand() * good.length)];
 }
+// Which phone took a photo. New photos record it; for older ones the camera's
+// pixel size tells: iPhone 3024 x 4032, the team's Android 3072 x 4096.
+export function deviceOf(p) {
+  if (p.device) return p.device;
+  const a = Math.max(p.width || 0, p.height || 0),
+    b = Math.min(p.width || 0, p.height || 0);
+  if (a === 4032 && b === 3024) return "iPhone";
+  if (a === 4096 && b === 3072) return "Android";
+  return "other";
+}
+export const deviceFromUA = (ua = "") =>
+  /iPhone|iPad|iPod/i.test(ua)
+    ? "iPhone"
+    : /Android/i.test(ua)
+      ? "Android"
+      : "other";
 export const esc = (s) =>
   String(s ?? "").replace(
     /[&<>"']/g,
@@ -425,6 +465,7 @@ export function csv(rows) {
     "view",
     "spot",
     "label_facing",
+    "device",
     "camera_height",
     "distance",
     "visibility",
@@ -477,6 +518,7 @@ export function labelFor(p, r) {
       : shots[p.shot]?.[0],
     spot: p.spot || "",
     label_facing: p.facing || "",
+    device: deviceOf(p),
     camera_height: p.camHeight || "",
     distance: p.distance || "",
     visibility: p.visibility,

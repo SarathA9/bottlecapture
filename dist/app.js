@@ -22,6 +22,12 @@ import {
   coverage,
   suggestTarget,
   fillGoal,
+  weakZone,
+  zoneCounts,
+  zoneGoal,
+  PRIORITY_BOTTLES,
+  deviceOf,
+  deviceFromUA,
 } from "./core.js";
 import {
   all,
@@ -238,7 +244,7 @@ function home() {
       ).length;
       const fills = bottleFills(b.id, "train").length,
         ref = runs.find((r) => r.bottle === b.id)?.reference;
-      return `<button class="bottle-card" data-new="${b.id}"><div class="bottle-stage"><span class="bottle-code">${b.id}</span>${bottleSvg(b)}</div><h3>${b.name}</h3><p>${b.detail}</p><div class="progress"><i style="width:${Math.min((fills / fillGoal.train) * 100, 100)}%"></i></div><div class="card-foot"><span>${fills} / ${fillGoal.train} training fills · ${n} photos</span><span>Start →</span></div>${ref ? coverageStrip(b.id, "train", ref) : ""}</button>`;
+      return `<button class="bottle-card" data-new="${b.id}"><div class="bottle-stage"><span class="bottle-code">${b.id}</span>${PRIORITY_BOTTLES.includes(b.id) ? '<span class="badge warn" style="position:absolute;right:10px;top:10px">Priority</span>' : ""}${bottleSvg(b)}</div><h3>${b.name}</h3><p>${b.detail}</p><div class="progress"><i style="width:${Math.min((fills / fillGoal.train) * 100, 100)}%"></i></div><div class="card-foot"><span>${fills} / ${fillGoal.train} training fills · ${n} photos</span><span>Start →</span></div>${ref ? coverageStrip(b.id, "train", ref) + weakSpotLine(b.id, ref) : ""}${phoneLine(b.id)}</button>`;
     })
     .join(
       "",
@@ -415,6 +421,38 @@ function bottleFills(bottle, split) {
     )
     .flatMap((x) => Object.values(x.fills || {}));
 }
+// Progress on the weak spots: nearly empty and nearly full training fills.
+function weakSpotLine(bottle, reference) {
+  const c = zoneCounts(bottleFills(bottle, "train"), reference),
+    part = (k, name) =>
+      `${name} ${c[k]}/${zoneGoal[k]}${c[k] >= zoneGoal[k] ? " ✓" : ""}`;
+  return `<p class="tiny" style="margin:6px 0 0">Weak spots: ${part("empty", "nearly empty")} · ${part("full", "nearly full")}</p>`;
+}
+// Photos per phone for a bottle; asks for the other phone when one is missing.
+function phoneCounts(bottle) {
+  const ids = new Set(runs.filter((r) => r.bottle === bottle).map((r) => r.id)),
+    c = { iPhone: 0, Android: 0, other: 0 };
+  for (const p of photos) if (ids.has(p.run)) c[deviceOf(p)]++;
+  return c;
+}
+function phoneHint(bottle) {
+  const c = phoneCounts(bottle),
+    total = c.iPhone + c.Android,
+    other =
+      DEVICE === "iPhone" ? "Android" : DEVICE === "Android" ? "iPhone" : null;
+  if (!other || total < 20) return "";
+  return c[DEVICE] / total > 0.7
+    ? ` Most photos of this bottle come from this ${DEVICE}: if you can, take this fill's photos with the ${other}.`
+    : "";
+}
+function phoneLine(bottle) {
+  const c = phoneCounts(bottle),
+    total = c.iPhone + c.Android;
+  if (!total) return "";
+  const low = c.iPhone < c.Android ? "iPhone" : "Android",
+    share = Math.min(c.iPhone, c.Android) / total;
+  return `<p class="tiny" style="margin:2px 0 0">Phones: iPhone ${c.iPhone} · Android ${c.Android}${share < 0.3 ? ` · <strong>use the ${low} for this bottle</strong>` : ""}</p>`;
+}
 function coverageStrip(bottle, split, reference) {
   const c = coverage(bottleFills(bottle, split), reference),
     max = Math.max(1, ...c);
@@ -495,7 +533,7 @@ function v2ShootPage() {
           : `New fill · pour about ${grams(pendingTarget)} g`,
       f
         ? "Confirm the water is unchanged, then keep shooting."
-        : `About ${Math.round((pendingTarget / r.reference) * 100)}% of the full reference. Hitting it exactly does not matter. The balance reading is the label.`,
+        : `About ${Math.round((pendingTarget / r.reference) * 100)}% of the full reference.${weakZone(pendingTarget, r.reference) ? ` Weak spot: ${weakZone(pendingTarget, r.reference) === "empty" ? "nearly empty" : "nearly full"} bottles have the largest errors, so the app asks for more of them.` : ""} Hitting it exactly does not matter. The balance reading is the label.${phoneHint(r.bottle)}`,
     )}<div class="grid2"><section class="panel">${sameBlock}<p>${f ? "The reading must match within one scale step." : `Pour water, put the same cap on, dry the outside, then weigh. Enter exactly what the balance shows.</p><div class="notice"><strong>Aim for about ${grams(Math.round(r.tare + pendingTarget))} g on the balance</strong> (bottle + cap ${grams(r.tare)} g + water ${grams(pendingTarget)} g).</div><p class="tiny">Anything close is fine.`}</p><form id="massForm">${field("Filled bottle + cap (g)", "gross", "", "Empty bottle + cap: " + grams(r.tare) + " g" + (f ? "" : ` · aim for about ${grams(Math.round(r.tare + pendingTarget))} g`), "decimal")}<div id="massPreview" class="notice">Your net water mass will appear here.</div><button class="btn" type="submit" id="massSubmit">Confirm & start photos ${icon("arrow")}</button></form>${!f ? '<button class="text-link" id="newTarget">Suggest a different amount</button>' : ""}<br><button class="text-link" id="backSession">${retake ? "← Cancel retake" : "← Back to session"}</button></section><section class="panel soft"><h3>Why random amounts?</h3><p>The professor's test masses are spread out: 3 g, 36 g, 137 g, 467 g and so on. Random pours teach the model the whole range, not eleven fixed steps.</p><h3>Coverage so far</h3>${coverageStrip(r.bottle, r.split, r.reference)}</section></div>`;
   }
   // 2. Enough photos of this fill: offer the next step.
@@ -652,6 +690,7 @@ async function saveBatch(e) {
         width: c.width,
         height: c.height,
         takenAt: c.takenAt,
+        device: DEVICE,
         imported: true,
         synced: false,
       });
@@ -1122,6 +1161,8 @@ function bindPhotos() {
 }
 // ---------- Phone and browser detection, for camera help ----------
 const UA = navigator.userAgent || "";
+// Which phone this is, saved with every new photo (the model must not learn the phone).
+const DEVICE = deviceFromUA(UA);
 const isAndroid = /Android/i.test(UA);
 const isIOS =
   /iPhone|iPad|iPod/i.test(UA) ||
@@ -1375,6 +1416,7 @@ async function savePhoto(e) {
         width: c.width,
         height: c.height,
         takenAt: c.takenAt,
+        device: DEVICE,
         synced: false,
       };
     if (retake) {
