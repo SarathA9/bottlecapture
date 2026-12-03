@@ -30,6 +30,7 @@ import {
   deviceFromUA,
   videoName,
   videoPath,
+  videoStops,
 } from "./core.js";
 import {
   all,
@@ -522,12 +523,47 @@ function v2SessionPage() {
 const mb = (b) => (b / 1048576).toFixed(b < 10485760 ? 1 : 0);
 const fillVideos = (r, level) =>
   videos.filter((v) => v.run === r.id && v.level === level);
+// The stop plan of this fill: the spot × label-side pairs this bottle has
+// least of. It stays the same while the fill is being filmed.
+function fillStops(r, level) {
+  const mine = new Set(
+      runs.filter((x) => x.bottle === r.bottle).map((x) => x.id),
+    ),
+    used = [
+      ...photos.filter((p) => mine.has(p.run)).map(tagsOf),
+      ...videos
+        .filter(
+          (v) => mine.has(v.run) && !(v.run === r.id && v.level === level),
+        )
+        .flatMap((v) => v.stops || []),
+    ].filter(Boolean);
+  return videoStops({ seed: `${r.id}:${level}`, used });
+}
+// Stops of this fill already filmed (by number, 0-based).
+const filmedStops = (r, level) =>
+  new Set(fillVideos(r, level).flatMap((v) => v.stopIdx || []));
+const sideText = {
+  front: "front label to the camera",
+  side: "label at the edge, side view",
+  back: "back label to the camera",
+};
 function videoBlock(r, level) {
   const vs = fillVideos(r, level),
-    waiting = vs.filter((v) => !v.synced).length;
-  return `<section class="panel soft video-block"><div class="eyebrow">Video mode</div><h3>${vs.length ? `${vs.length} video${vs.length > 1 ? "s" : ""} of this fill saved` : "Or record one slow video of this fill"}</h3><p class="tiny">Walk slowly around the bottle for 20–30 s: different spots, heights, distances and label sides. Keep the whole bottle in frame, no balance or numbers in view. The original file is uploaded untouched to <strong>Videos/</strong> on Drive; frames are picked later on a computer.</p><label class="btn ${vs.length ? "secondary" : ""}" style="width:100%;margin:6px 0;cursor:pointer">${icon("capture")} ${vs.length ? "Record another video" : "Record video of this fill"}<input id="fileVideo" type="file" accept="video/*" capture="environment" hidden></label>${
+    waiting = vs.filter((v) => !v.synced).length,
+    stops = fillStops(r, level),
+    filmed = filmedStops(r, level),
+    next = stops.findIndex((_, i) => !filmed.has(i)),
+    left = stops.filter((_, i) => !filmed.has(i)).length,
+    iphone = DEVICE === "iPhone",
+    allBtn = `<label class="btn ${iphone ? "secondary" : ""}" style="width:100%;margin:6px 0;cursor:pointer">${icon("capture")} Record ${left === stops.length ? "all" : `the ${left} remaining`} stops in one video (pause between)<input id="fileVideo" data-mode="all" type="file" accept="video/*" capture="environment" hidden></label>`,
+    oneBtn = `<label class="btn ${iphone ? "" : "secondary"}" style="width:100%;margin:6px 0;cursor:pointer">${icon("capture")} Record stop ${next + 1} only: ${esc(stops[next]?.spot || "")}<input id="fileVideoOne" data-mode="one" type="file" accept="video/*" capture="environment" hidden></label>`;
+  return `<section class="panel soft video-block"><div class="eyebrow">Video mode</div><h3>${left ? `Film this fill at ${stops.length} stops` : "All stops filmed ✓"}</h3><p class="tiny">The app picked the spots and label sides this bottle has least of so far.</p><ol class="video-stops">${stops.map((st, i) => `<li class="${filmed.has(i) ? "done" : ""}"><strong>${esc(st.spot)}</strong>, ${sideText[st.facing]}.${filmed.has(i) ? " ✓" : st.done ? "" : ' <span class="badge">new for this bottle</span>'}</li>`).join("")}</ol>${
+    left
+      ? `<p class="tiny">At each stop: put the bottle down, <strong>take your hands away</strong>, then film 6–8 s while you move the phone slowly low → high and close → far. Whole bottle in frame, no balance or numbers in view.</p>${iphone ? `<p class="tiny">iPhone camera has no pause button, so record <strong>one short video per stop</strong>. The app ticks off each stop.</p>${oneBtn}${allBtn}` : `<p class="tiny">After each stop: <strong>pause</strong>, move the bottle to the next stop, resume. Stop the video after the last stop.</p>${allBtn}${oneBtn}`}`
+      : `<label class="btn secondary" style="width:100%;margin:6px 0;cursor:pointer">${icon("capture")} Record one more video of this fill<input id="fileVideo" data-mode="extra" type="file" accept="video/*" capture="environment" hidden></label>`
+  }${
     vs.length
-      ? `<ul class="tiny">${vs.map((v) => `<li>${esc(v.name)} · ${mb(v.size)} MB${v.duration ? ` · ${Math.round(v.duration)} s` : ""}${v.width ? ` · ${v.width}×${v.height}` : ""} · ${v.synced ? "on Drive ✓" : "waiting to upload"}</li>`).join("")}</ul>${waiting ? '<p class="tiny"><strong>Keep this page open and the screen on</strong> until the upload finishes. Big videos take a few minutes.</p>' : ""}<p class="tiny">Tip: also take 2–3 normal photos of this fill. The professor tests on photos.</p><button class="btn" data-newfill="1">${icon("plus")} Weigh the next fill</button>`
+      ? `<ul class="tiny">${vs.map((v) => `<li>${esc(v.name)} · ${mb(v.size)} MB${v.duration ? ` · ${Math.round(v.duration)} s` : ""}${v.width ? ` · ${v.width}×${v.height}` : ""} · ${v.synced ? "on Drive ✓" : "waiting to upload"}</li>`).join("")}</ul>${waiting ? '<p class="tiny"><strong>Keep this page open and the screen on</strong> until the upload finishes. Big videos take a few minutes.</p>' : ""}<p class="tiny">Tip: also take 2–3 normal photos of this fill. The professor tests on photos.</p><button class="btn ${left ? "secondary" : ""}" data-newfill="1">${icon("plus")} Weigh the next fill</button>`
       : ""
   }</section>`;
 }
@@ -556,9 +592,13 @@ function videoInfo(file) {
     el.src = url;
   });
 }
-async function saveVideo(file) {
+async function saveVideo(file, mode = "all") {
   const r = current,
-    f = r.fills?.[level];
+    f = r.fills?.[level],
+    plan = fillStops(r, level),
+    filmed = filmedStops(r, level),
+    open = plan.map((_, i) => i).filter((i) => !filmed.has(i)),
+    stopIdx = mode === "one" ? open.slice(0, 1) : mode === "all" ? open : [];
   if (!f) throw Error("Weigh this fill before recording a video.");
   if (
     !file.type.startsWith("video/") &&
@@ -584,6 +624,8 @@ async function saveVideo(file) {
       device: DEVICE,
       takenAt: new Date(file.lastModified || Date.now()).toISOString(),
       size: file.size,
+      stopIdx,
+      stops: stopIdx.map((i) => plan[i]),
       ...info,
       blob: file,
       synced: false,
@@ -972,18 +1014,21 @@ function bind() {
   on("#fileBatch", "cancel", () => {
     filePickerOpen = false;
   });
-  on("#fileVideo", "click", () => {
-    filePickerOpen = true;
-  });
-  on("#fileVideo", "cancel", () => {
-    filePickerOpen = false;
-  });
-  on("#fileVideo", "change", async (e) => {
-    filePickerOpen = false;
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (file) await saveVideo(file).catch(fail);
-  });
+  for (const id of ["#fileVideo", "#fileVideoOne"]) {
+    on(id, "click", () => {
+      filePickerOpen = true;
+    });
+    on(id, "cancel", () => {
+      filePickerOpen = false;
+    });
+    on(id, "change", async (e) => {
+      filePickerOpen = false;
+      const file = e.target.files?.[0],
+        mode = e.target.dataset.mode;
+      e.target.value = "";
+      if (file) await saveVideo(file, mode).catch(fail);
+    });
+  }
   on("#fileBatch", "change", async (e) => {
     filePickerOpen = false;
     const files = [...e.target.files];

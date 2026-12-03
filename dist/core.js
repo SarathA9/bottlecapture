@@ -533,6 +533,46 @@ export function labelFor(p, r) {
   };
 }
 
+// Stops for one paused video: at each stop the bottle stands still at one spot
+// with one label side to the camera, and the phone sweeps heights and distances.
+// Stops go to the spot × label-side pairs this bottle has least of so far.
+export function videoStops({ seed, used = [], n = 4 }) {
+  const rand = seededRandom(String(seed)),
+    places = refSpots.filter((x) => x !== "In hand"), // hands stay out of videos
+    count = new Map();
+  for (const u of used)
+    if (u?.spot && u?.facing)
+      count.set(
+        u.spot + "|" + u.facing,
+        (count.get(u.spot + "|" + u.facing) || 0) + 1,
+      );
+  const out = [];
+  for (let k = 0; k < Math.min(n, places.length); k++) {
+    const sides = new Set(out.map((o) => o.facing)),
+      pairs = places
+        .filter((spot) => !out.some((o) => o.spot === spot))
+        .flatMap((spot) =>
+          tagOptions.facing.map(([facing]) => ({
+            spot,
+            facing,
+            // fewest so far first; a label side not used in this video yet wins ties
+            score:
+              (count.get(spot + "|" + facing) || 0) * 10 +
+              (sides.has(facing) && sides.size < 3 ? 5 : 0) +
+              rand(),
+          })),
+        )
+        .sort((a, b) => a.score - b.score);
+    const { spot, facing } = pairs[0];
+    out.push({
+      spot,
+      facing,
+      done: count.get(spot + "|" + facing) || 0,
+      words: `${spot} · ${optionLabel("facing", facing)}`,
+    });
+  }
+  return out;
+}
 // Videos of a fill (protocol 2): kept as the original camera file, never decoded or
 // shrunk in the browser. Frames are picked later by a script on a computer.
 const videoExt = (file) => {
@@ -573,6 +613,8 @@ export function labelForVideo(v, r) {
     background: r.background,
     lighting: r.lighting,
     taken_at: v.takenAt,
+    // Stops filmed in this video, in order. With pauses, segment k = stop k.
+    stops: (v.stops || []).map(({ spot, facing }) => ({ spot, facing })),
     protocol: r.protocol || 1,
   };
 }

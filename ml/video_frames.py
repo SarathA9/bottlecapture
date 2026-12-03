@@ -11,10 +11,12 @@ video share the video's fill_id, so grouped CV keeps them together.
 
 How frames are picked:
   1. Skip the first and last 0.7 s (hand shake when tapping record/stop).
-  2. Cut the rest of the video into --frames equal time slots.
-  3. In each slot, keep the sharpest frame (variance of the Laplacian).
-  4. Drop slot winners that are much blurrier than the video's typical winner.
-  5. Drop frames that look almost the same as one already kept (camera paused).
+  2. A video filmed at several stops with pauses is cut at the jumps between
+     stops (the label file lists the stops in order). Each stop gives --per-stop
+     photos, tagged with that stop's spot and label side. If the jumps are not
+     clear, the whole video is treated as one piece and the tags stay empty.
+  3. Within a piece, the sharpest frame of each equal time slot is kept
+     (variance of the Laplacian), minus blurry and near-identical frames.
 
 Usage:
     python video_frames.py --videos "Videos" --out "VideoFrames" --frames 12
@@ -34,6 +36,8 @@ EDGE_S = 0.7  # seconds skipped at the start and the end
 SAMPLE_HZ = 6  # frames looked at per second
 BLUR_RATIO = 0.35  # a winner below this share of the median sharpness is dropped
 SAME_DIFF = 4.0  # mean grey difference (0-255) below which two frames count as the same
+CUT_MIN = 25.0  # a jump between paused stops changes the picture at least this much
+CUT_RATIO = 4.0  # ... and at least this many times the normal frame-to-frame change
 
 
 def thumb(frame, width=320):
@@ -74,54 +78,99 @@ def open_video(path):
     return (cap, tmp) if cap.isOpened() else (None, tmp)
 
 
-def pick_frames(path, n_frames):
+def reopen(path, tmp):
+    if tmp:
+        return cv2.VideoCapture(os.path.join(tmp, "converted.mp4"))
+    cap, _ = open_video(path)
+    return cap
+
+
+def split_segments(samples, n_stops):
+    """Paused videos jump from one stop to the next. Cut at the n_stops-1 biggest
+    jumps, if they are clearly bigger than normal phone movement."""
+    if n_stops <= 1 or len(samples) < 2 * n_stops:
+        return [samples], False
+    jumps = [float(np.mean(cv2.absdiff(samples[i][2], samples[i - 1][2]))) for i in range(1, len(samples))]
+    order = sorted(range(len(jumps)), key=lambda i: -jumps[i])[: n_stops - 1]
+    typical = float(np.median(jumps)) + 1e-6
+    if min(jumps[i] for i in order) < max(CUT_MIN, CUT_RATIO * typical):
+        return [samples], False
+    cuts = sorted(i + 1 for i in order)
+    bounds = [0, *cuts, len(samples)]
+    return [samples[bounds[k] : bounds[k + 1]] for k in range(n_stops)], True
+
+
+def best_in(samples, n):
+    """Sharpest frame in each of n equal slots, minus blurry and repeated frames."""
+    if not samples:
+        return []
+    n = min(n, len(samples))
+    slots = np.array_split(np.arange(len(samples)), n)
+    winners = [max((samples[i] for i in sl), key=lambda x: x[1]) for sl in slots if len(sl)]
+    med = float(np.median([w[1] for w in winners]))
+    winners = [w for w in winners if w[1] >= BLUR_RATIO * med]
+    kept = []
+    for w in winners:
+        if all(np.mean(cv2.absdiff(w[2], k[2])) >= SAME_DIFF for k in kept):
+            kept.append(w)
+    return kept
+
+
+def pick_frames(path, n_frames, n_stops=1, per_stop=3):
+    """Returns ([(sharpness, index, time_s, frame, stop_no or None)], error)."""
     cap, tmp = open_video(path)
     if cap is None:
         return None, "OpenCV could not read this video (install ffmpeg, then run again)"
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-    if total <= 0:  # some files do not say; count once
-        while cap.grab():
-            total += 1
-        cap.release()
-        cap, _ = open_video(path) if tmp is None else (cv2.VideoCapture(os.path.join(tmp, "converted.mp4")), tmp)
-    start, end = int(EDGE_S * fps), total - int(EDGE_S * fps)
-    if end - start < n_frames:
-        start, end = 0, total
     step = max(1, round(fps / SAMPLE_HZ))
-    slot_len = max(1, (end - start) / n_frames)
-    best = {}  # slot -> (sharpness, index, frame, thumb)
-    i = 0
-    while True:
-        if not cap.grab():
-            break
-        if start <= i < end and (i - start) % step == 0:
+    # Pass 1: small grey copies of a few frames per second.
+    samples, i = [], 0
+    while cap.grab():
+        if i % step == 0:
             ok, frame = cap.retrieve()
             if ok:
                 g = thumb(frame)
-                s = sharpness(g)
-                slot = min(n_frames - 1, int((i - start) / slot_len))
-                if slot not in best or s > best[slot][0]:
-                    best[slot] = (s, i, frame, g)
+                samples.append((i, sharpness(g), g))
         i += 1
     cap.release()
+    total = i
+    edge = int(EDGE_S * fps)
+    if total > 2 * edge + 2 * step * n_frames:
+        samples = [x for x in samples if edge <= x[0] < total - edge]
+    if not samples:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+        return None, "no readable frames"
+    segments, split_ok = split_segments(samples, n_stops)
+    chosen = {}  # frame index -> (sharpness, stop number or None)
+    if split_ok:
+        for k, seg in enumerate(segments):
+            # skip the first and last moments of each stop (pause / resume)
+            core = seg[2:-2] if len(seg) > 8 else seg
+            for idx, sh, _ in best_in(core, per_stop):
+                chosen[idx] = (sh, k)
+    else:
+        for idx, sh, _ in best_in(samples, n_frames):
+            chosen[idx] = (sh, 0 if n_stops == 1 else None)
+    # Pass 2: the chosen frames at full resolution.
+    cap, out, i = reopen(path, tmp), [], 0
+    while cap is not None and cap.grab():
+        if i in chosen:
+            ok, frame = cap.retrieve()
+            if ok:
+                sh, k = chosen[i]
+                out.append((sh, i, i / fps, frame, k))
+        i += 1
+    if cap is not None:
+        cap.release()
     if tmp:
         shutil.rmtree(tmp, ignore_errors=True)
-    if not best:
-        return None, "no readable frames"
-    winners = [best[k] for k in sorted(best)]
-    med = float(np.median([w[0] for w in winners]))
-    winners = [w for w in winners if w[0] >= BLUR_RATIO * med]
-    kept = []
-    for w in winners:
-        if all(np.mean(cv2.absdiff(w[3], k[3])) >= SAME_DIFF for k in kept if k[3].shape == w[3].shape):
-            kept.append(w)
-    return [(s, idx, idx / fps, frame) for s, idx, frame, _ in kept], None
+    return out, None
 
 
 def contact_sheet(frames, path, cols=4, width=300):
     tiles = []
-    for _, _, t, f in frames:
+    for _, _, t, f, _ in frames:
         h, w = f.shape[:2]
         tile = cv2.resize(f, (width, round(h * width / w)), interpolation=cv2.INTER_AREA)
         cv2.putText(tile, f"{t:.1f}s", (8, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
@@ -138,7 +187,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--videos", required=True, help="the Videos folder downloaded from Drive")
     ap.add_argument("--out", required=True, help="where the photos + JSON go (keep it outside the Videos folder)")
-    ap.add_argument("--frames", type=int, default=12, help="photos per video at most (default 12)")
+    ap.add_argument("--frames", type=int, default=12, help="photos per video at most when it has no stops (default 12)")
+    ap.add_argument("--per-stop", type=int, default=3, help="photos per filmed stop (default 3)")
     ap.add_argument("--sheet", action="store_true", help="also save one contact sheet per video for checking")
     ap.add_argument("--overwrite", action="store_true", help="redo videos that already have photos")
     a = ap.parse_args()
@@ -160,18 +210,22 @@ def main():
         if not a.overwrite and glob.glob(os.path.join(out_dir, name + "_P*.jpg")):
             print(f"[{n}/{len(videos)}] {name}: already done", flush=True)
             continue
-        frames, err = pick_frames(vid, a.frames)
+        stops = label.get("stops") or []
+        # A video of one stop gives --per-stop photos; an old video without a
+        # stop list gives up to --frames.
+        n = a.per_stop if len(stops) == 1 else a.frames
+        frames, err = pick_frames(vid, n, max(1, len(stops)), a.per_stop)
         if err:
             problems.append((vid, err))
             print(f"[{n}/{len(videos)}] {name}: {err}", flush=True)
             continue
         os.makedirs(out_dir, exist_ok=True)
-        for k, (s, idx, t, frame) in enumerate(frames, 1):
+        for k, (s, idx, t, frame, stop) in enumerate(frames, 1):
             fname = f"{name}_P{k:02d}.jpg"
             cv2.imwrite(os.path.join(out_dir, fname), frame, [cv2.IMWRITE_JPEG_QUALITY, 95])
             h, w = frame.shape[:2]
             rec = {
-                **{k2: v for k2, v in label.items() if k2 not in ("kind", "filename", "relative_path", "mime", "bytes")},
+                **{k2: v for k2, v in label.items() if k2 not in ("kind", "filename", "relative_path", "mime", "bytes", "stops", "duration_s", "width", "height")},
                 "kind": "video_frame",
                 "filename": fname,
                 "relative_path": os.path.join(rel, fname).replace(os.sep, "/"),
@@ -179,6 +233,11 @@ def main():
                 "frame_index": int(idx),
                 "frame_time_s": round(float(t), 2),
                 "sharpness": round(float(s), 1),
+                # Spot and label side of the stop this frame came from (unknown if
+                # the pauses could not be found reliably).
+                "stop": None if stop is None else stop + 1,
+                "spot": stops[stop]["spot"] if stop is not None and stop < len(stops) else None,
+                "label_facing": stops[stop]["facing"] if stop is not None and stop < len(stops) else None,
                 "width": w,
                 "height": h,
             }

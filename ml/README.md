@@ -70,9 +70,9 @@ Download the `Videos` folder, then:
 
 ```bash
 pip install opencv-python-headless   # once, inside the venv
-python video_frames.py --videos "Videos" --out "VideoFrames" --frames 12 --sheet
+python video_frames.py --videos "Videos" --out "VideoFrames" --per-stop 3 --sheet
 ```
 
-It keeps the sharpest frame in each of 12 time slots, drops blurry and near-identical ones, and writes `<video>_P01.jpg` + `.json` in the app's photo format.
+Videos filmed at several stops with pauses are cut at the jumps between stops; each stop gives 3 photos (`--per-stop`) tagged with its spot and label side from the label file. A one-stop video gives 3 photos. Blurry and near-identical frames are dropped. Output: `<video>_P01.jpg` + `.json` in the app's photo format.
 Point `train.py --data` at a folder that holds both the photo dataset and `VideoFrames`. All frames of a video share its `fill_id`, so grouped CV still holds out whole fills.
 Check the `_sheet.jpg` contact sheets by eye before training.
