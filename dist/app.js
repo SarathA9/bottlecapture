@@ -555,15 +555,15 @@ function videoBlock(r, level) {
     next = stops.findIndex((_, i) => !filmed.has(i)),
     left = stops.filter((_, i) => !filmed.has(i)).length,
     iphone = DEVICE === "iPhone",
-    allBtn = `<label class="btn ${iphone ? "secondary" : ""}" style="width:100%;margin:6px 0;cursor:pointer">${icon("capture")} Record ${left === stops.length ? "all" : `the ${left} remaining`} stops in one video (pause between)<input id="fileVideo" data-mode="all" type="file" accept="video/*" capture="environment" hidden></label>`,
-    oneBtn = `<label class="btn ${iphone ? "" : "secondary"}" style="width:100%;margin:6px 0;cursor:pointer">${icon("capture")} Record stop ${next + 1} only: ${esc(stops[next]?.spot || "")}<input id="fileVideoOne" data-mode="one" type="file" accept="video/*" capture="environment" hidden></label>`;
-  return `<section class="panel soft video-block"><div class="eyebrow">Video mode</div><h3>${left ? `Film this fill at ${stops.length} stops` : "All stops filmed ✓"}</h3><p class="tiny">The app picked the spots and label sides this bottle has least of so far.</p><ol class="video-stops">${stops.map((st, i) => `<li class="${filmed.has(i) ? "done" : ""}"><strong>${esc(st.spot)}</strong>, ${sideText[st.facing]}.${filmed.has(i) ? " ✓" : st.done ? "" : ' <span class="badge">new for this bottle</span>'}</li>`).join("")}</ol>${
+    allBtn = `<label class="btn ${iphone ? "secondary" : ""}" style="width:100%;margin:6px 0;cursor:pointer">${icon("capture")} Record ${left === stops.length ? "all" : `the ${left} remaining`} stops in one video (pause between)<input id="fileVideo" data-mode="all" type="file" accept="video/*" hidden></label>`,
+    oneBtn = `<label class="btn ${iphone ? "" : "secondary"}" style="width:100%;margin:6px 0;cursor:pointer">${icon("capture")} Record stop ${next + 1} only: ${esc(stops[next]?.spot || "")}<input id="fileVideoOne" data-mode="one" type="file" accept="video/*" hidden></label>`;
+  return `<section class="panel soft video-block"><div class="eyebrow">Video mode</div><h3>${left ? `Film this fill at ${stops.length} stops` : "All stops filmed ✓"}</h3><p class="tiny">The app picked the spots and label sides this bottle has least of so far.</p><div class="notice"><strong>For 4K:</strong> film with the phone's own Camera app (set to 4K), then tap a button below and pick the video. ${DEVICE === "iPhone" ? "iPhone: in Photos tap Share → <em>Save to Files</em>, then choose <em>Choose File</em> here. Picking from the Photo Library makes the iPhone shrink the video." : "Android: pick it from Gallery or Files; the original is kept."}</div><ol class="video-stops">${stops.map((st, i) => `<li class="${filmed.has(i) ? "done" : ""}"><strong>${esc(st.spot)}</strong>, ${sideText[st.facing]}.${filmed.has(i) ? " ✓" : st.done ? "" : ' <span class="badge">new for this bottle</span>'}</li>`).join("")}</ol>${
     left
       ? `<p class="tiny">At each stop: put the bottle down, <strong>take your hands away</strong>, then film 6–8 s while you move the phone slowly low → high and close → far. Whole bottle in frame, no balance or numbers in view.</p>${iphone ? `<p class="tiny">iPhone camera has no pause button, so record <strong>one short video per stop</strong>. The app ticks off each stop.</p>${oneBtn}${allBtn}` : `<p class="tiny">After each stop: <strong>pause</strong>, move the bottle to the next stop, resume. Stop the video after the last stop.</p>${allBtn}${oneBtn}`}`
-      : `<label class="btn secondary" style="width:100%;margin:6px 0;cursor:pointer">${icon("capture")} Record one more video of this fill<input id="fileVideo" data-mode="extra" type="file" accept="video/*" capture="environment" hidden></label>`
+      : `<label class="btn secondary" style="width:100%;margin:6px 0;cursor:pointer">${icon("capture")} Record one more video of this fill<input id="fileVideo" data-mode="extra" type="file" accept="video/*" hidden></label>`
   }${
     vs.length
-      ? `<ul class="tiny">${vs.map((v) => `<li>${esc(v.name)} · ${mb(v.size)} MB${v.duration ? ` · ${Math.round(v.duration)} s` : ""}${v.width ? ` · ${v.width}×${v.height}` : ""} · ${v.synced ? "on Drive ✓" : "waiting to upload"}</li>`).join("")}</ul>${waiting ? '<p class="tiny"><strong>Keep this page open and the screen on</strong> until the upload finishes. Big videos take a few minutes.</p>' : ""}<p class="tiny">Tip: also take 2–3 normal photos of this fill. The professor tests on photos.</p><button class="btn ${left ? "secondary" : ""}" data-newfill="1">${icon("plus")} Weigh the next fill</button>`
+      ? `<ul class="tiny">${vs.map((v) => `<li>${esc(v.name)} · ${mb(v.size)} MB${v.duration ? ` · ${Math.round(v.duration)} s` : ""}${v.width ? ` · ${v.width}×${v.height}${Math.min(v.width, v.height) < 2160 ? ' <strong class="warn-text">not 4K</strong>' : ""}` : ""} · ${v.synced ? "on Drive ✓" : "waiting to upload"}</li>`).join("")}</ul>${waiting ? '<p class="tiny"><strong>Keep this page open and the screen on</strong> until the upload finishes. Big videos take a few minutes.</p>' : ""}<p class="tiny">Tip: also take 2–3 normal photos of this fill. The professor tests on photos.</p><button class="btn ${left ? "secondary" : ""}" data-newfill="1">${icon("plus")} Weigh the next fill</button>`
       : ""
   }</section>`;
 }
@@ -630,6 +630,14 @@ async function saveVideo(file, mode = "all") {
       blob: file,
       synced: false,
     };
+  if (
+    v.width &&
+    Math.min(v.width, v.height) < 2160 &&
+    !confirm(
+      `This video is only ${v.width}×${v.height}, not 4K. The phone probably shrank it. Save it anyway?\n\nFor 4K: film in the Camera app, then pick the file (iPhone: Save to Files first).`,
+    )
+  )
+    return;
   await addVideo(v);
   await refresh();
   render();
