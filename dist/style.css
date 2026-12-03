@@ -1267,3 +1267,5 @@ button.badge {
 .mbb-table td:nth-child(2) {
   white-space: nowrap;
 }
+.video-block { margin: 6px 0 12px; }
+.video-block ul { margin: 6px 0; padding-left: 18px; }

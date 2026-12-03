@@ -1122,3 +1122,77 @@ console.log(
     "PASS: speed test measures both upload methods and trashes its test files.",
   );
 }
+// Video mode: the original video file and a label go to Videos/bottle/instance/session/fill,
+// in pieces, and loading from Drive never turns them into photos.
+{
+  const { sync: vsync, pull: vpull } = await import("../dist/drive.js");
+  const rv = {
+    ...r,
+    id: "runV0000-video",
+    bottle: "B03",
+    session: "S10",
+    protocol: 2,
+    reference: 1000,
+    tare: 40,
+    created: "2026-12-03",
+    fills: { 5: { mass: 412, gross: 452, target: 410 } },
+  };
+  await put("runs", rv);
+  const big = new Uint8Array(1300 * 1024).fill(7);
+  const v = {
+    id: "vid1",
+    run: rv.id,
+    level: 5,
+    n: 0,
+    name: "B03_I01_S10_runV0000_F05_V01.mov",
+    path: "videos/B03/I01/S10_runV0000/F05/B03_I01_S10_runV0000_F05_V01.mov",
+    mass: 412,
+    gross: 452,
+    target: 410,
+    device: "iPhone",
+    takenAt: "2026-12-03T10:00:00.000Z",
+    size: big.length,
+    duration: 24.5,
+    blob: new Blob([big], { type: "video/quicktime" }),
+    synced: false,
+  };
+  await put("videos", v);
+  const photosBefore = (await all("photos")).length;
+  await vsync();
+  const saved = await get("videos", "vid1");
+  assert.equal(saved.synced, true, "video marked as uploaded");
+  assert.equal(saved.upload, undefined, "finished upload address forgotten");
+  const file = files.get(saved.cloud.file),
+    label = files.get(saved.cloud.label);
+  assert.equal(file.name, v.name);
+  assert.equal(file.mimeType, "video/quicktime");
+  assert.equal(Number(file.size), big.length, "whole original file uploaded");
+  // Folder chain: F05 ← S10_runV0000 ← I01 ← B03 ← Videos ← dataset root
+  const chain = [];
+  for (let f = files.get(file.parents[0]); f; f = files.get(f.parents?.[0]))
+    chain.push(f.name);
+  assert.deepEqual(chain.slice(0, 5), [
+    "F05",
+    "S10_runV0000",
+    "I01",
+    "B03",
+    "Videos",
+  ]);
+  assert.equal(label.name, "B03_I01_S10_runV0000_F05_V01.json");
+  const json = JSON.parse(await new Response(label.data).text());
+  assert.equal(json.kind, "video");
+  assert.equal(json.water_mass_g, 412);
+  assert.equal(json.fill_id, "B03_I01_S10_runV0000_F05");
+  assert.equal(json.device, "iPhone");
+  assert.equal(json.duration_s, 24.5);
+  // Loading from Drive skips the Videos folder.
+  await vpull();
+  assert.equal((await all("photos")).length, photosBefore);
+  assert.ok(
+    !(await all("photos")).some((p) => /\.(mov|mp4)$/i.test(p.name)),
+    "no video became a photo",
+  );
+  console.log(
+    "PASS: a fill video uploads untouched with its label to Videos/bottle/instance/session/fill and is never loaded as a photo.",
+  );
+}

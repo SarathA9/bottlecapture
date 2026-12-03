@@ -1,12 +1,17 @@
 const ready = new Promise((resolve, reject) => {
-  const q = indexedDB.open("bottlecapture-v1", 1);
+  // Version 2 adds the "videos" store. Existing data is kept on upgrade.
+  const q = indexedDB.open("bottlecapture-v1", 2);
   q.onupgradeneeded = () => {
     const d = q.result;
-    d.createObjectStore("runs", { keyPath: "id" });
-    d.createObjectStore("photos", { keyPath: "id" });
-    d.createObjectStore("settings", { keyPath: "id" });
+    for (const name of ["runs", "photos", "settings", "videos"])
+      if (!d.objectStoreNames.contains(name))
+        d.createObjectStore(name, { keyPath: "id" });
   };
-  q.onsuccess = () => resolve(q.result);
+  q.onsuccess = () => {
+    // Another tab with a newer app version needs the database: step aside.
+    q.result.onversionchange = () => q.result.close();
+    resolve(q.result);
+  };
   q.onerror = () => reject(q.error);
 });
 export async function all(store) {
@@ -42,6 +47,20 @@ export async function remove(store, id) {
     t.objectStore(store).delete(id);
     t.oncomplete = () => res();
     t.onerror = () => rej(t.error);
+  });
+}
+export async function addVideo(obj) {
+  const d = await ready;
+  return new Promise((res, rej) => {
+    const t = d.transaction("videos", "readwrite");
+    t.objectStore("videos").add(obj);
+    t.oncomplete = () => res(obj);
+    t.onerror = () =>
+      rej(
+        Error(
+          "This video already exists, or the phone's storage for this site is full.",
+        ),
+      );
   });
 }
 export async function addPhoto(obj) {
@@ -108,7 +127,10 @@ export async function unqueueTrash(id) {
 export async function deleteRun(id) {
   const d = await ready;
   return new Promise((resolve, reject) => {
-    const t = d.transaction(["runs", "photos", "settings"], "readwrite"),
+    const t = d.transaction(
+        ["runs", "photos", "settings", "videos"],
+        "readwrite",
+      ),
       runs = t.objectStore("runs"),
       photos = t.objectStore("photos"),
       settings = t.objectStore("settings"),
@@ -120,6 +142,17 @@ export async function deleteRun(id) {
         return;
       }
       runs.delete(id);
+      const vc = t.objectStore("videos").openCursor();
+      vc.onsuccess = () => {
+        const cur = vc.result;
+        if (!cur) return;
+        if (cur.value.run === id) {
+          if (cur.value.cloud)
+            cloud.push(cur.value.cloud.file, cur.value.cloud.label);
+          cur.delete();
+        }
+        cur.continue();
+      };
       const folderKeys = [
         "folder:" + id,
         ...Array.from({ length: 11 }, (_, l) => "folder:" + id + "/" + l),

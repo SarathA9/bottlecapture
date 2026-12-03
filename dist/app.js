@@ -28,6 +28,8 @@ import {
   PRIORITY_BOTTLES,
   deviceOf,
   deviceFromUA,
+  videoName,
+  videoPath,
 } from "./core.js";
 import {
   all,
@@ -35,6 +37,7 @@ import {
   put,
   setting,
   addPhoto,
+  addVideo,
   restartRun,
   deleteRun,
   replacePhoto,
@@ -101,12 +104,19 @@ function fail(e) {
   console.error(e);
   toast(e.message || String(e));
 }
-let trashCount = 0;
+let trashCount = 0,
+  videos = [];
+// Anything (photo or video) still waiting for its Drive upload.
+const waitingCount = () =>
+  photos.filter((p) => !p.synced).length +
+  videos.filter((v) => !v.synced).length;
+const hasWaiting = () => waitingCount() > 0;
 async function refresh() {
-  [runs, photos, trashCount] = await Promise.all([
+  [runs, photos, trashCount, videos] = await Promise.all([
     all("runs"),
     all("photos"),
     drive.pendingTrash(),
+    all("videos").catch(() => []),
   ]);
   runs.sort((a, b) => b.created.localeCompare(a.created));
 }
@@ -166,7 +176,7 @@ function lonely() {
 const driveWanted = () =>
   !!settingsCache.wanted && !!settingsCache.client && !!settingsCache.email;
 function reconnectBadge() {
-  const waiting = photos.filter((p) => !p.synced).length;
+  const waiting = waitingCount();
   if (drive.connected())
     return `<span class="badge"><i class="dot"></i>${waiting ? `Uploading · ${waiting} waiting` : "Drive connected"}</span>`;
   if (driveWanted() && navigator.onLine)
@@ -507,6 +517,83 @@ function v2SessionPage() {
       : `<section class="panel empty"><h3>No fills yet.</h3><p>Tap “Weigh a new fill”. The app suggests how much water to pour.</p></section>`
   }<div class="notice">Tap a fill to add more photos. You only confirm that the water has not changed. If you pour water in or out, that is a new fill.</div>`;
 }
+// Videos of one fill. Kept as the original camera file; frames are picked later
+// on a computer (ml/video_frames.py), never in the browser.
+const mb = (b) => (b / 1048576).toFixed(b < 10485760 ? 1 : 0);
+const fillVideos = (r, level) =>
+  videos.filter((v) => v.run === r.id && v.level === level);
+function videoBlock(r, level) {
+  const vs = fillVideos(r, level),
+    waiting = vs.filter((v) => !v.synced).length;
+  return `<section class="panel soft video-block"><div class="eyebrow">Video mode</div><h3>${vs.length ? `${vs.length} video${vs.length > 1 ? "s" : ""} of this fill saved` : "Or record one slow video of this fill"}</h3><p class="tiny">Walk slowly around the bottle for 20–30 s: different spots, heights, distances and label sides. Keep the whole bottle in frame, no balance or numbers in view. The original file is uploaded untouched to <strong>Videos/</strong> on Drive; frames are picked later on a computer.</p><label class="btn ${vs.length ? "secondary" : ""}" style="width:100%;margin:6px 0;cursor:pointer">${icon("capture")} ${vs.length ? "Record another video" : "Record video of this fill"}<input id="fileVideo" type="file" accept="video/*" capture="environment" hidden></label>${
+    vs.length
+      ? `<ul class="tiny">${vs.map((v) => `<li>${esc(v.name)} · ${mb(v.size)} MB${v.duration ? ` · ${Math.round(v.duration)} s` : ""}${v.width ? ` · ${v.width}×${v.height}` : ""} · ${v.synced ? "on Drive ✓" : "waiting to upload"}</li>`).join("")}</ul>${waiting ? '<p class="tiny"><strong>Keep this page open and the screen on</strong> until the upload finishes. Big videos take a few minutes.</p>' : ""}<p class="tiny">Tip: also take 2–3 normal photos of this fill. The professor tests on photos.</p><button class="btn" data-newfill="1">${icon("plus")} Weigh the next fill</button>`
+      : ""
+  }</section>`;
+}
+// Reads duration and size from the file's header. Some phones' videos cannot be
+// opened in the browser; then the fields stay empty, which is fine.
+function videoInfo(file) {
+  return new Promise((done) => {
+    const el = document.createElement("video"),
+      url = URL.createObjectURL(file),
+      finish = (info) => {
+        clearTimeout(timer);
+        URL.revokeObjectURL(url);
+        el.removeAttribute("src");
+        done(info);
+      },
+      timer = setTimeout(() => finish({}), 4000);
+    el.preload = "metadata";
+    el.muted = true;
+    el.onloadedmetadata = () =>
+      finish({
+        duration: Number.isFinite(el.duration) ? el.duration : null,
+        width: el.videoWidth || null,
+        height: el.videoHeight || null,
+      });
+    el.onerror = () => finish({});
+    el.src = url;
+  });
+}
+async function saveVideo(file) {
+  const r = current,
+    f = r.fills?.[level];
+  if (!f) throw Error("Weigh this fill before recording a video.");
+  if (
+    !file.type.startsWith("video/") &&
+    !/\.(mov|mp4|m4v|webm|3gp)$/i.test(file.name)
+  )
+    throw Error("That file is not a video.");
+  if (file.size < 50 * 1024)
+    throw Error("The video is empty or too short. Record it again.");
+  toast("Saving video on this phone…");
+  const n = fillVideos(r, level).length,
+    info = await videoInfo(file),
+    v = {
+      id: uuid(),
+      run: r.id,
+      level,
+      n,
+      name: videoName(r, level, n, file),
+      path: videoPath(r, level, n, file),
+      originalName: file.name,
+      mass: f.mass,
+      gross: f.gross,
+      target: f.target ?? null,
+      device: DEVICE,
+      takenAt: new Date(file.lastModified || Date.now()).toISOString(),
+      size: file.size,
+      ...info,
+      blob: file,
+      synced: false,
+    };
+  await addVideo(v);
+  await refresh();
+  render();
+  toast(`Video saved · ${mb(file.size)} MB. Uploading to Drive…`);
+  autoSync();
+}
 function v2ShootPage() {
   const r = current,
     goal = countShots(r),
@@ -537,7 +624,7 @@ function v2ShootPage() {
     )}<div class="grid2"><section class="panel">${sameBlock}<p>${f ? "The reading must match within one scale step." : `Pour water, put the same cap on, dry the outside, then weigh. Enter exactly what the balance shows.</p><div class="notice"><strong>Aim for about ${grams(Math.round(r.tare + pendingTarget))} g on the balance</strong> (bottle + cap ${grams(r.tare)} g + water ${grams(pendingTarget)} g).</div><p class="tiny">Anything close is fine.`}</p><form id="massForm">${field("Filled bottle + cap (g)", "gross", "", "Empty bottle + cap: " + grams(r.tare) + " g" + (f ? "" : ` · aim for about ${grams(Math.round(r.tare + pendingTarget))} g`), "decimal")}<div id="massPreview" class="notice">Your net water mass will appear here.</div><button class="btn" type="submit" id="massSubmit">Confirm & start photos ${icon("arrow")}</button></form>${!f ? '<button class="text-link" id="newTarget">Suggest a different amount</button>' : ""}<br><button class="text-link" id="backSession">${retake ? "← Cancel retake" : "← Back to session"}</button></section><section class="panel soft"><h3>Why random amounts?</h3><p>The professor's test masses are spread out: 3 g, 36 g, 137 g, 467 g and so on. Random pours teach the model the whole range, not eleven fixed steps.</p><h3>Coverage so far</h3>${coverageStrip(r.bottle, r.split, r.reference)}</section></div>`;
   }
   // 2. Enough photos of this fill: offer the next step.
-  if (!retake && n >= goal && !extraShots)
+  if (!retake && n >= goal && !extraShots && !fillVideos(r, level).length)
     return `${header(`${fillName} done · ${grams(f.mass)} g`, `${n} photos saved. Now change the water and weigh the next fill.`)}<section class="panel"><div class="actions"><button class="btn" data-newfill="1">${icon("plus")} Weigh the next fill</button><button class="btn secondary" id="moreShots">Take more of this fill</button><button class="btn ghost" id="correctFill">Correct weight</button><button class="btn ghost" id="backSession">Back to session</button></div><p class="tiny">${photos.filter((p) => p.run === r.id && p.level === level && !p.synced).length} photos of this fill still need a Drive upload or local export.</p></section>`;
   // 3. Shoot.
   const shot = retake ? retake.shot : nextShot(r, level);
@@ -550,7 +637,7 @@ function v2ShootPage() {
           .filter(Boolean),
       ),
     ];
-  return `${header(`${retake ? "Retake · " : ""}${fillName} · photo ${shot + 1}${retake ? "" : ` of ~${goal}`}`, `Water: ${grams(f.mass)} g · The model only sees the photo.`, `${retake ? "" : '<button class="btn ghost small" id="correctFill">Correct weight</button>'}<button class="btn secondary small" id="backSession">${retake ? "Cancel retake" : "Pause"}</button>`)}${retake ? '<div class="notice warn">Retake mode. When you save, this photo replaces the old one here and on Google Drive. The old Drive files move to Drive Trash.</div>' : ""}${browserWarning()}<div class="capture-layout"><section><div id="cameraStage"><div class="viewfinder" id="viewfinder"><div class="cam-placeholder">${icon("capture")}<p style="color:#b7c8b7">${esc(pl.text)}</p><button class="btn light" id="startCamera">Open live camera</button><p class="tiny" style="color:#a8baaa">Or use the phone camera below for a full-resolution photo.</p></div></div><div id="cameraControls"></div></div><label class="btn" style="width:100%;margin:12px 0 6px;cursor:pointer">${icon("capture")} Take photo with phone camera<input id="fileCamera" type="file" accept="image/*" capture="environment" hidden></label>${retake ? "" : `<label class="btn secondary" style="width:100%;margin:0 0 12px;cursor:pointer">${icon("dataset")} Import several photos of this fill<input id="fileBatch" type="file" accept="image/*" multiple hidden></label>`}<div id="review"></div></section><section class="panel instruction-panel"><div class="eyebrow">Next shot</div><figure class="ref-shot">${referenceSvg(pl, pl.words)}<figcaption>${esc(pl.words)}</figcaption></figure><h2 class="instruction">${esc(pl.text)}</h2>${retake ? "" : '<button class="text-link" id="otherShot">Can’t do this one? Show a different shot</button>'}<ol class="steps"><li>Bottle upright, original label on, cap on.</li><li>Whole bottle in the frame, cap to base. A busy background is fine.</li><li>No balance, jug, cups or written numbers in view.</li><li>Tap to focus on the bottle. Normal 1× lens. No flash, no portrait mode.</li></ol><p class="tiny">Spots used for this fill: ${used.length ? used.map(esc).join(", ") : "none yet"}. Aim for at least four different spots per fill.</p><div class="eyebrow">Assigned filename</div><div class="filename">${photoName(r, level, shot)}</div></section></div>`;
+  return `${header(`${retake ? "Retake · " : ""}${fillName} · photo ${shot + 1}${retake ? "" : ` of ~${goal}`}`, `Water: ${grams(f.mass)} g · The model only sees the photo.`, `${retake ? "" : '<button class="btn ghost small" id="correctFill">Correct weight</button>'}<button class="btn secondary small" id="backSession">${retake ? "Cancel retake" : "Pause"}</button>`)}${retake ? '<div class="notice warn">Retake mode. When you save, this photo replaces the old one here and on Google Drive. The old Drive files move to Drive Trash.</div>' : ""}${browserWarning()}<div class="capture-layout"><section><div id="cameraStage"><div class="viewfinder" id="viewfinder"><div class="cam-placeholder">${icon("capture")}<p style="color:#b7c8b7">${esc(pl.text)}</p><button class="btn light" id="startCamera">Open live camera</button><p class="tiny" style="color:#a8baaa">Or use the phone camera below for a full-resolution photo.</p></div></div><div id="cameraControls"></div></div><label class="btn" style="width:100%;margin:12px 0 6px;cursor:pointer">${icon("capture")} Take photo with phone camera<input id="fileCamera" type="file" accept="image/*" capture="environment" hidden></label>${retake ? "" : `<label class="btn secondary" style="width:100%;margin:0 0 12px;cursor:pointer">${icon("dataset")} Import several photos of this fill<input id="fileBatch" type="file" accept="image/*" multiple hidden></label>`}${retake ? "" : videoBlock(r, level)}<div id="review"></div></section><section class="panel instruction-panel"><div class="eyebrow">Next shot</div><figure class="ref-shot">${referenceSvg(pl, pl.words)}<figcaption>${esc(pl.words)}</figcaption></figure><h2 class="instruction">${esc(pl.text)}</h2>${retake ? "" : '<button class="text-link" id="otherShot">Can’t do this one? Show a different shot</button>'}<ol class="steps"><li>Bottle upright, original label on, cap on.</li><li>Whole bottle in the frame, cap to base. A busy background is fine.</li><li>No balance, jug, cups or written numbers in view.</li><li>Tap to focus on the bottle. Normal 1× lens. No flash, no portrait mode.</li></ol><p class="tiny">Spots used for this fill: ${used.length ? used.map(esc).join(", ") : "none yet"}. Aim for at least four different spots per fill.</p><div class="eyebrow">Assigned filename</div><div class="filename">${photoName(r, level, shot)}</div></section></div>`;
 }
 // The reference shot for one photo: a random combination of spot, label side,
 // camera height and distance. Never repeats inside the fill, avoids the bottle's
@@ -884,6 +971,18 @@ function bind() {
   });
   on("#fileBatch", "cancel", () => {
     filePickerOpen = false;
+  });
+  on("#fileVideo", "click", () => {
+    filePickerOpen = true;
+  });
+  on("#fileVideo", "cancel", () => {
+    filePickerOpen = false;
+  });
+  on("#fileVideo", "change", async (e) => {
+    filePickerOpen = false;
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (file) await saveVideo(file).catch(fail);
   });
   on("#fileBatch", "change", async (e) => {
     filePickerOpen = false;
@@ -1459,8 +1558,7 @@ function updateSyncBadge() {
 }
 async function runAutoSync() {
   retryTimer = null;
-  if (!photos.some((p) => !p.synced) || !navigator.onLine || document.hidden)
-    return;
+  if (!hasWaiting() || !navigator.onLine || document.hidden) return;
   if (drive.isBusy()) return autoSync(5000);
   if (!drive.connected() && !(await keepConnected())) return;
   try {
@@ -1473,7 +1571,7 @@ async function runAutoSync() {
     return;
   }
   // Photos saved while this upload ran go out straight away.
-  if (photos.some((p) => !p.synced)) autoSync(1000);
+  if (hasWaiting()) autoSync(1000);
 }
 // Where does upload time go on this phone? Reading storage, pieces or one request.
 async function runSpeedTest() {
@@ -1629,7 +1727,7 @@ function connectNow() {
       render();
       toast("Connected as " + u.emailAddress + ". Loading your Drive dataset…");
       await pullNow();
-      if (photos.some((p) => !p.synced)) await syncNow();
+      if (hasWaiting()) await syncNow();
     })
     .catch(fail);
 }
@@ -1660,8 +1758,10 @@ async function keepConnected() {
 // Switch dataset folder. Saved folder IDs belong to the old folder, so forget them.
 // Photos already uploaded stay where they are.
 async function useRoot(id) {
-  if (photos.some((p) => !p.synced))
-    throw Error("Sync or export your pending photos before switching folders.");
+  if (hasWaiting())
+    throw Error(
+      "Sync or export your pending photos and videos before switching folders.",
+    );
   await setting("datasetRoot", id || "");
   for (const x of await all("settings"))
     if (x.id.startsWith("folder:") || x.id === "driveRoot")

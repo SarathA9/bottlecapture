@@ -8,7 +8,7 @@ import {
   unqueueTrash,
   queueTrashIds,
 } from "./db.js";
-import { labelFor, fillFolder } from "./core.js";
+import { labelFor, fillFolder, labelForVideo } from "./core.js";
 let token = "",
   expires = 0,
   busy = false;
@@ -391,12 +391,22 @@ async function uploadedSoFar(u) {
 }
 let piece = PIECE;
 export const pieceSize = () => piece;
-async function resumable(id, meta, stored, onProgress) {
-  // Read the photo into memory once. iPhone browsers can be slow at reading
-  // slices of a photo that lives in the browser's storage.
-  const blob = new Blob([await stored.arrayBuffer()], {
-    type: stored.type || "application/octet-stream",
-  });
+export const VIDEOS_NAME = "Videos";
+const IN_MEMORY_MAX = 50 * 1024 * 1024;
+async function resumable(id, meta, stored, onProgress, keep = {}) {
+  // Read a photo into memory once: iPhone browsers can be slow at reading slices
+  // of a file in the browser's storage. Videos (hundreds of MB) are read piece by
+  // piece instead, so the phone does not run out of memory.
+  const blob =
+    stored.size <= IN_MEMORY_MAX
+      ? new Blob([await stored.arrayBuffer()], {
+          type: stored.type || "application/octet-stream",
+        })
+      : stored;
+  // An upload address saved with the record lets a big video continue after the
+  // page was closed (Drive keeps it for about a week).
+  if (!uploads.get(id) && keep.session?.url && keep.session.size === blob.size)
+    uploads.set(id, keep.session);
   let u = uploads.get(id);
   if (!u || u.size !== blob.size) {
     const r = await send(
@@ -421,6 +431,7 @@ async function resumable(id, meta, stored, onProgress) {
     }
     u = { url, size: blob.size };
     uploads.set(id, u);
+    await keep.onSession?.(u);
   }
   let next = 0,
     misses = 0,
@@ -451,6 +462,7 @@ async function resumable(id, meta, stored, onProgress) {
       speed = Math.round((end - next) / took); // KB/s (bytes per ms)
       if (r.ok) {
         uploads.delete(id);
+        await keep.onSession?.(null);
         onProgress?.(1, speed);
         return r.json();
       }
@@ -479,7 +491,7 @@ async function resumable(id, meta, stored, onProgress) {
     }
   }
 }
-async function ensureFile(id, meta, blob, onProgress) {
+async function ensureFile(id, meta, blob, onProgress, keep) {
   try {
     return await api(
       "/files/" + id + "?fields=id,name,size,trashed,appProperties",
@@ -496,7 +508,7 @@ async function ensureFile(id, meta, blob, onProgress) {
         body: JSON.stringify({ id, ...meta }),
       });
     if (blob.size >= RESUMABLE_FROM && !noResumable) {
-      const done = await resumable(id, meta, blob, onProgress);
+      const done = await resumable(id, meta, blob, onProgress, keep);
       if (done) return done;
     }
     const boundary = "bottle_" + crypto.randomUUID(),
@@ -735,7 +747,9 @@ export async function pull(onStatus = () => {}) {
     const folders = new Map();
     let layer = [root];
     for (let depth = 0; depth < 4 && layer.length; depth++) {
-      const found = await childrenOf(layer, `mimeType = '${FOLDER}'`, fields);
+      let found = await childrenOf(layer, `mimeType = '${FOLDER}'`, fields);
+      // Videos live in their own subtree; they are never loaded onto phones.
+      if (depth === 0) found = found.filter((f) => f.name !== VIDEOS_NAME);
       for (const f of found) folders.set(f.id, f);
       layer = found.map((f) => f.id);
     }
@@ -1156,9 +1170,113 @@ export async function sync(onStatus = () => {}) {
             }
         }
       }
+      // Videos: original camera files plus a label each, under Videos/ in the
+      // dataset folder: Videos/bottle/instance/session/fill/.
+      const videos = (await all("videos")).filter((v) => !v.synced);
+      for (let i = 0; i < videos.length; i++) {
+        let v = await get("videos", videos[i].id);
+        if (!v || v.synced) continue;
+        const r = await get("runs", v.run);
+        if (!r) continue;
+        const status = (f, kbs) =>
+          onStatus(
+            `Uploading video ${i + 1} of ${videos.length} · ${v.name}${f !== undefined ? ` · ${Math.round(f * 100)}%` : ""}${kbs ? ` · ${kbs} KB/s` : ""}`,
+          );
+        status();
+        for (let attempt = 1; ; attempt++)
+          try {
+            const vroot = await folder("videos", VIDEOS_NAME, root),
+              b = await folder("videos/" + r.bottle, r.bottle, vroot),
+              inst = await folder(
+                "videos/" + r.bottle + "/" + r.instance,
+                r.instance,
+                b,
+              ),
+              sess = await folder(
+                "videos/" + r.id,
+                r.session + "_" + r.id.slice(0, 8),
+                inst,
+              ),
+              lvl = await folder(
+                "videos/" + r.id + "/" + v.level,
+                fillFolder(r, v.level),
+                sess,
+              );
+            if (!v.cloud?.file || !v.cloud?.label) {
+              v.cloud = {
+                file: v.cloud?.file || (await nextId()),
+                label: v.cloud?.label || (await nextId()),
+              };
+              await put("videos", v);
+            }
+            const keep = {
+              session: v.upload,
+              onSession: async (u) => {
+                const cur = (await get("videos", v.id)) || v;
+                cur.upload = u || undefined;
+                await put("videos", cur);
+                v = cur;
+              },
+            };
+            const file = await ensureFile(
+              v.cloud.file,
+              {
+                name: v.name,
+                parents: [lvl],
+                mimeType: v.blob.type || "video/mp4",
+              },
+              v.blob,
+              status,
+              keep,
+            );
+            if (file.trashed || Number(file.size) !== v.blob.size)
+              throw Error(
+                "Cloud video size differs or the video is in Trash. Check Drive before continuing.",
+              );
+            const label = new Blob(
+              [JSON.stringify(labelForVideo(v, r), null, 2)],
+              { type: "application/json" },
+            );
+            const rec = await ensureFile(
+              v.cloud.label,
+              {
+                name: v.name.replace(/\.[^.]+$/, ".json"),
+                parents: [lvl],
+                mimeType: "application/json",
+              },
+              label,
+            );
+            if (rec.trashed || Number(rec.size) !== label.size)
+              throw Error("Cloud video label needs checking.");
+            v = (await get("videos", v.id)) || v;
+            v.synced = true;
+            v.syncedAt = new Date().toISOString();
+            delete v.upload;
+            await put("videos", v);
+            uploaded++;
+            onStatus(`Saved to Google Drive · ${v.name}`);
+            break;
+          } catch (e) {
+            if (transient(e) && attempt < 3 && connected()) {
+              onStatus(`Connection hiccup, trying ${v.name} again…`);
+              await new Promise((ok) => setTimeout(ok, attempt * retryWait));
+              v = (await get("videos", v.id)) || v;
+              if (v.synced) break;
+              continue;
+            }
+            if (e.code === "deleted" || !connected() || e.status === 403) {
+              if (e.code === "deleted") break;
+              throw e;
+            }
+            skipped.add(v.id);
+            lastError = e;
+            onStatus(`${v.name} will be tried again later · ${e.message}`);
+            break;
+          }
+      }
       if (skipped.size) {
         const e = Error(
-          `${skipped.size} photo${skipped.size > 1 ? "s" : ""} did not upload yet and will be tried again: ${lastError?.message || "connection problem"}`,
+          `${skipped.size} file${skipped.size > 1 ? "s" : ""} did not upload yet and will be tried again: ${lastError?.message || "connection problem"}`,
         );
         e.name = lastError?.name || "Error";
         e.status = lastError?.status;
@@ -1168,7 +1286,7 @@ export async function sync(onStatus = () => {}) {
         blocked.size
           ? `${blocked.size} photos were not uploaded: their session was deleted on another device. They stay on this device.`
           : uploaded
-            ? "All queued photos and labels are saved to Google Drive."
+            ? "All queued photos, videos and labels are saved to Google Drive."
             : removed
               ? "Old Drive files moved to Trash. No pending uploads."
               : "No pending uploads.",

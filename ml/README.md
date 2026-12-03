@@ -62,3 +62,17 @@ Use `evaluate.py` on it once, at the very end, and only if you are allowed to. D
 ```
 python evaluate.py --model runs/final/model.pt --images "/path/to/professor photos" --out predictions.csv
 ```
+
+## Videos → photos (`video_frames.py`)
+
+The app's video mode uploads each fill video untouched to `Videos/<bottle>/<instance>/<session>/<F##>/` on Drive, with a label JSON next to it.
+Download the `Videos` folder, then:
+
+```bash
+pip install opencv-python-headless   # once, inside the venv
+python video_frames.py --videos "Videos" --out "VideoFrames" --frames 12 --sheet
+```
+
+It keeps the sharpest frame in each of 12 time slots, drops blurry and near-identical ones, and writes `<video>_P01.jpg` + `.json` in the app's photo format.
+Point `train.py --data` at a folder that holds both the photo dataset and `VideoFrames`. All frames of a video share its `fill_id`, so grouped CV still holds out whole fills.
+Check the `_sheet.jpg` contact sheets by eye before training.

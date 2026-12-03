@@ -533,6 +533,50 @@ export function labelFor(p, r) {
   };
 }
 
+// Videos of a fill (protocol 2): kept as the original camera file, never decoded or
+// shrunk in the browser. Frames are picked later by a script on a computer.
+const videoExt = (file) => {
+  const fromName = String(file?.name || "").match(/\.([a-z0-9]{2,4})$/i)?.[1];
+  if (fromName) return fromName.toLowerCase();
+  const t = String(file?.type || "");
+  return t.includes("quicktime") ? "mov" : t.includes("webm") ? "webm" : "mp4";
+};
+export const videoName = (r, l, n, file) =>
+  `${r.bottle}_${r.instance}_${r.session}_${r.id.slice(0, 8)}_${fillTag(r, l)}_V${pad(n + 1)}.${videoExt(file)}`;
+export const videoPath = (r, l, n, file) =>
+  `videos/${r.bottle}/${r.instance}/${r.session}_${r.id.slice(0, 8)}/${fillTag(r, l)}/${videoName(r, l, n, file)}`;
+export function labelForVideo(v, r) {
+  return {
+    kind: "video",
+    filename: v.name,
+    relative_path: v.path,
+    video_id: v.id,
+    bottle_id: r.bottle,
+    instance_id: r.instance,
+    session_id: r.session + "_" + r.id.slice(0, 8),
+    setup_id: r.setup,
+    split: r.split,
+    level_index: v.level,
+    fill_id: `${r.bottle}_${r.instance}_${r.session}_${r.id.slice(0, 8)}_${fillTag(r, v.level)}`,
+    water_mass_g: v.mass,
+    gross_mass_g: v.gross,
+    target_water_g: v.target ?? null,
+    tare_g: r.tare,
+    reference_water_g: r.reference,
+    scale_resolution_g: r.resolution,
+    device: v.device || "other",
+    mime: v.blob?.type || "",
+    bytes: v.blob?.size ?? null,
+    width: v.width ?? null,
+    height: v.height ?? null,
+    duration_s: v.duration ?? null,
+    background: r.background,
+    lighting: r.lighting,
+    taken_at: v.takenAt,
+    protocol: r.protocol || 1,
+  };
+}
+
 export function uuid() {
   if (crypto.randomUUID) return crypto.randomUUID();
   const a = crypto.getRandomValues(new Uint8Array(16));
