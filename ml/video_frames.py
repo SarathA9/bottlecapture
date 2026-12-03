@@ -213,8 +213,8 @@ def main():
         stops = label.get("stops") or []
         # A video of one stop gives --per-stop photos; an old video without a
         # stop list gives up to --frames.
-        n = a.per_stop if len(stops) == 1 else a.frames
-        frames, err = pick_frames(vid, n, max(1, len(stops)), a.per_stop)
+        want = a.per_stop if len(stops) == 1 else a.frames
+        frames, err = pick_frames(vid, want, max(1, len(stops)), a.per_stop)
         if err:
             problems.append((vid, err))
             print(f"[{n}/{len(videos)}] {name}: {err}", flush=True)
