@@ -37,6 +37,9 @@ SAMPLE_HZ = 6  # frames looked at per second
 BLUR_RATIO = 0.35  # a winner below this share of the median sharpness is dropped
 SAME_DIFF = 4.0  # mean grey difference (0-255) below which two frames count as the same
 CUT_MIN = 20.0  # a jump between paused stops changes the picture at least this much
+DIVERSE_DIFF = 15.0  # "many" mode: a kept frame differs at least this much from all others of its stop
+SHARP_KEEP = 0.6
+MIN_GAP_FRAMES = 20  # "many" mode: kept frames of one stop are at least ~0.7 s apart (at 30 fps)  # "many" mode: a frame needs at least this share of its stop's median sharpness
 PEAK_MIN = 6.0  # ... and is this much bigger than the change just before and after it
 
 
@@ -122,7 +125,27 @@ def best_in(samples, n):
     return kept
 
 
-def pick_frames(path, n_frames, n_stops=1, per_stop=3):
+def diverse_in(samples, max_n, min_diff=DIVERSE_DIFF, min_gap=None):
+    """As many good frames as possible: sharpest first, each one clearly
+    different (new height, distance or angle) from every frame already kept."""
+    if not samples:
+        return []
+    if min_gap is None:
+        min_gap = MIN_GAP_FRAMES
+    med = float(np.median([x[1] for x in samples]))
+    pool = sorted((x for x in samples if x[1] >= SHARP_KEEP * med), key=lambda x: -x[1])
+    kept = []
+    for x in pool:
+        if len(kept) >= max_n:
+            break
+        # Different enough in picture AND in time: the background can change a
+        # lot through a window while the bottle itself looks the same.
+        if all(np.mean(cv2.absdiff(x[2], k[2])) >= min_diff and abs(x[0] - k[0]) >= min_gap for k in kept):
+            kept.append(x)
+    return sorted(kept, key=lambda x: x[0])
+
+
+def pick_frames(path, n_frames, n_stops=1, per_stop=3, many=False):
     """Returns ([(sharpness, index, time_s, frame, stop_no or None)], error)."""
     cap, tmp = open_video(path)
     if cap is None:
@@ -153,10 +176,10 @@ def pick_frames(path, n_frames, n_stops=1, per_stop=3):
         for k, seg in enumerate(segments):
             # skip the first and last moments of each stop (pause / resume)
             core = seg[2:-2] if len(seg) > 8 else seg
-            for idx, sh, _ in best_in(core, per_stop):
+            for idx, sh, _ in (diverse_in(core, per_stop) if many else best_in(core, per_stop)):
                 chosen[idx] = (sh, k)
     else:
-        for idx, sh, _ in best_in(samples, n_frames):
+        for idx, sh, _ in (diverse_in(samples, n_frames) if many else best_in(samples, n_frames)):
             chosen[idx] = (sh, 0 if n_stops == 1 else None)
     # Pass 2: the chosen frames at full resolution.
     cap, out, i = reopen(path, tmp), [], 0
@@ -194,7 +217,8 @@ def main():
     ap.add_argument("--videos", required=True, help="the Videos folder downloaded from Drive")
     ap.add_argument("--out", required=True, help="where the photos + JSON go (keep it outside the Videos folder)")
     ap.add_argument("--frames", type=int, default=12, help="photos per video at most when it has no stops (default 12)")
-    ap.add_argument("--per-stop", type=int, default=3, help="photos per filmed stop (default 3)")
+    ap.add_argument("--per-stop", type=int, default=3, help="photos per filmed stop (default 3; the upper limit with --many)")
+    ap.add_argument("--many", action="store_true", help="keep every sharp frame that is clearly different, up to --per-stop per stop")
     ap.add_argument("--sheet", action="store_true", help="also save one contact sheet per video for checking")
     ap.add_argument("--overwrite", action="store_true", help="redo videos that already have photos")
     a = ap.parse_args()
@@ -220,7 +244,9 @@ def main():
         # A video of one stop gives --per-stop photos; an old video without a
         # stop list gives up to --frames.
         want = a.per_stop if len(stops) == 1 else a.frames
-        frames, err = pick_frames(vid, want, max(1, len(stops)), a.per_stop)
+        if a.many and len(stops) != 1:
+            want = a.per_stop * max(1, len(stops))
+        frames, err = pick_frames(vid, want, max(1, len(stops)), a.per_stop, a.many)
         if err:
             problems.append((vid, err))
             print(f"[{n}/{len(videos)}] {name}: {err}", flush=True)
