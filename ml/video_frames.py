@@ -179,6 +179,8 @@ def pick_frames(path, n_frames, n_stops=1, per_stop=3, many=False):
             for idx, sh, _ in (diverse_in(core, per_stop) if many else best_in(core, per_stop)):
                 chosen[idx] = (sh, k)
     else:
+        if many:  # no usable stops: about per_stop photos for every 7 s of video
+            n_frames = max(per_stop, min(n_frames, per_stop * round(len(samples) / (7 * SAMPLE_HZ))))
         for idx, sh, _ in (diverse_in(samples, n_frames) if many else best_in(samples, n_frames)):
             chosen[idx] = (sh, 0 if n_stops == 1 else None)
     # Pass 2: the chosen frames at full resolution.
@@ -220,6 +222,7 @@ def main():
     ap.add_argument("--per-stop", type=int, default=3, help="photos per filmed stop (default 3; the upper limit with --many)")
     ap.add_argument("--many", action="store_true", help="keep every sharp frame that is clearly different, up to --per-stop per stop")
     ap.add_argument("--sheet", action="store_true", help="also save one contact sheet per video for checking")
+    ap.add_argument("--budget", type=float, default=0, help="stop after about this many seconds (run again to continue)")
     ap.add_argument("--overwrite", action="store_true", help="redo videos that already have photos")
     a = ap.parse_args()
 
@@ -228,6 +231,8 @@ def main():
     )
     print(f"{len(videos)} videos found in {a.videos}", flush=True)
     rows, problems = [], []
+    import time
+    t0, last = time.time(), 0.0
     for n, vid in enumerate(videos, 1):
         stem, _ = os.path.splitext(vid)
         rel = os.path.relpath(os.path.dirname(vid), a.videos)
@@ -237,7 +242,10 @@ def main():
             problems.append((vid, "no label file next to it, skipped"))
             continue
         label = json.load(open(stem + ".json", encoding="utf-8"))
-        if not a.overwrite and glob.glob(os.path.join(out_dir, name + "_P*.jpg")):
+        # A video counts as done once its last file is written (the contact sheet
+        # with --sheet, else the summary marker), so a stopped run redoes it.
+        marker = os.path.join(out_dir, name + ("_sheet.jpg" if a.sheet else "_done.txt"))
+        if not a.overwrite and os.path.exists(marker):
             print(f"[{n}/{len(videos)}] {name}: already done", flush=True)
             continue
         stops = label.get("stops") or []
@@ -245,8 +253,13 @@ def main():
         # stop list gives up to --frames.
         want = a.per_stop if len(stops) == 1 else a.frames
         if a.many and len(stops) != 1:
-            want = a.per_stop * max(1, len(stops))
+            want = a.per_stop * max(4, len(stops))
+        if a.budget and time.time() - t0 + max(last, 20) > a.budget:
+            print(f"BUDGET: stopped before video {n}; run again to continue", flush=True)
+            break
+        t1 = time.time()
         frames, err = pick_frames(vid, want, max(1, len(stops)), a.per_stop, a.many)
+        last = time.time() - t1
         if err:
             problems.append((vid, err))
             print(f"[{n}/{len(videos)}] {name}: {err}", flush=True)
@@ -277,6 +290,8 @@ def main():
             rows.append([rec["relative_path"], label.get("fill_id"), label.get("water_mass_g"), rec["frame_time_s"], rec["sharpness"]])
         if a.sheet:
             contact_sheet(frames, os.path.join(out_dir, f"{name}_sheet.jpg"))
+        else:
+            open(marker, "w").write(f"{len(frames)} photos\n")
         print(f"[{n}/{len(videos)}] {name}: {len(frames)} photos · {label.get('water_mass_g')} g", flush=True)
 
     os.makedirs(a.out, exist_ok=True)
