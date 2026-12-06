@@ -49,6 +49,7 @@ def load_items(root, exclude_fills=()):
                 bottle=r["bottle_id"],
                 split=r.get("split", "train"),
                 reference=float(r.get("reference_water_g") or 0),
+                video=r.get("kind") == "video_frame",
             )
         )
     return items
@@ -301,9 +302,10 @@ def report(items, pred, title):
 def write_preds(items, pred, path):
     with open(path, "w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["photo", "bottle", "fill", "true_g", "pred_g"])
+        w.writerow(["photo", "bottle", "fill", "true_g", "pred_g", "source"])
         for i, p in zip(items, pred):
-            w.writerow([os.path.basename(i.get("original", i["path"])), i["bottle"], i["fill"], i["water"], round(float(p), 1)])
+            w.writerow([os.path.basename(i.get("original", i["path"])), i["bottle"], i["fill"], i["water"], round(float(p), 1),
+                        "video" if i.get("video") else "photo"])
 
 
 # ---------------------------------------------------------------- linear probe
@@ -342,12 +344,14 @@ def linear_probe(items, folds, args, device, bottles):
 
 def grouped_folds(items, k, seed):
     """Whole fills per fold; each bottle's fills (sorted by amount) dealt round the folds,
-    so every fold has every bottle and a spread of amounts."""
+    so every fold has every bottle and a spread of amounts.
+    Photo fills are dealt first and video fills after them, so adding video data leaves the
+    photo fills in exactly the same folds (a fair before/after comparison)."""
     rng = random.Random(seed)
     folds = [[] for _ in range(k)]
     by_bottle = defaultdict(dict)
     for i in items:
-        by_bottle[i["bottle"]][i["fill"]] = i["water"]
+        by_bottle[(i.get("video", False), i["bottle"])][i["fill"]] = i["water"]
     start = 0
     for b in sorted(by_bottle):
         fills = sorted(by_bottle[b], key=lambda f: (by_bottle[b][f], f))
